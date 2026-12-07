@@ -22,7 +22,7 @@ Operating Systems laboratory works for the fall 2026 semester at the Technical U
 | [Lab11](./Lab11) | Introduction to Threads and Semaphores | A (Linux) |
 | [Lab12](./Lab12) | Synchronisation Patterns: Producer–Consumer, Condition Variables, Readers–Writers, Deadlock | A (Linux) |
 | [Lab13](./Lab13) | Add Semaphores to xv6 | B (xv6) |
-| [Lab17](./Lab17) |
-| [Lab18](./Lab18) |
+| [Lab17](./Lab17) | | A (Linux) |
+| [Lab18](./Lab18) | | B (xv6) |
 
 Each lab folder contains a `REPORT.md` with the write-up for that lab, together with the shell scripts and C sources produced during the work.
