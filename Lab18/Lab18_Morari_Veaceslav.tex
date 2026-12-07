@@ -1,0 +1,165 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{needspace}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+
+\titleformat{\section}{\Large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection.}{0.5em}{}
+
+\definecolor{codebg}{gray}{0.96}
+\lstset{
+    basicstyle=\ttfamily\small,
+    backgroundcolor=\color{codebg},
+    frame=single,
+    rulecolor=\color{gray!40},
+    breaklines=true,
+    columns=fullflexible,
+    keepspaces=true,
+    showstringspaces=false,
+    upquote=true,
+    aboveskip=8pt,
+    belowskip=8pt
+}
+
+\setlist[enumerate]{itemsep=6pt}
+\setlength{\emergencystretch}{3em}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    Ministerul Educa\c{t}iei \c{s}i Cercet\u{a}rii al Republicii Moldova\\[0.4cm]
+    \textbf{Universitatea Tehnic\u{a} a Moldovei}\\[0.4cm]
+    Facultatea Calculatoare, Informatic\u{a} \c{s}i Microelectronic\u{a}\\[0.2cm]
+    Program: Software Engineering
+
+    \vspace{3cm}
+
+    {\LARGE \textbf{Operating Systems}}
+
+    \vspace{1.2cm}
+
+    {\Large \textbf{Laboratory Work No. 18}}\\[0.6cm]
+    {\LARGE \textbf{Build a User-Level Thread Switch}}\\[0.3cm]
+    Track B: Build Your Own Small OS (xv6)
+
+    \vspace{3cm}
+
+    \begin{flushright}
+        \textbf{Elaborated by:}\\
+        st. gr. FAF-243\\
+        Veacheslav Morari\\[0.6cm]
+        \textbf{Verified by:}\\
+        Patricia Re\c{t}man
+    \end{flushright}
+
+    \vfill
+    Chi\c{s}in\u{a}u -- 2026
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section*{Introduction}
+\addcontentsline{toc}{section}{Introduction}
+
+In Lab 13 the kernel put processes to sleep and woke them up, but the real moment of changing from one flow of execution to another stayed hidden inside \texttt{sleep} and \texttt{sched}. The purpose of this laboratory work is to build that moment myself, in user space, with no change to the kernel. I write a tiny thread library for xv6: threads are created, each one gets its own stack and its own saved registers, and a short assembly function, \texttt{thread\_switch}, swaps one set of registers for another, exactly like the kernel \texttt{swtch}. The new files are \texttt{user/uthread.c} and \texttt{user/uthread\_switch.S}; the two Makefile edits are in \texttt{Makefile.patch}; the answer to the Observe question is in \texttt{notes.txt}.
+
+\section{The switch}
+
+\textbf{1.1 The saved context.} A thread that is switched out must be able to continue later as if nothing happened. The registers that a C function has to preserve across a call are the \emph{callee-saved} ones, and these are all that the switch has to keep: the return address \texttt{ra}, the stack pointer \texttt{sp}, and \texttt{s0} to \texttt{s11}. That is 14 registers of 8 bytes each, so \texttt{struct context} has 14 fields of type \texttt{uint64}, in this order:
+
+\begin{lstlisting}[language=C]
+struct context {
+  uint64 ra;
+  uint64 sp;
+  uint64 s0;
+  uint64 s1;
+  /* ... s2 .. s10 ... */
+  uint64 s11;
+};
+\end{lstlisting}
+
+Each \texttt{struct thread} holds one \texttt{context}, an 8192-byte stack aligned to 16 bytes, and a \texttt{state} that is \texttt{FREE}, \texttt{RUNNING} or \texttt{RUNNABLE}. The table \texttt{all\_thread[4]} has room for main and three threads.
+
+\textbf{1.2 The assembly: user/uthread\_switch.S.} \texttt{thread\_switch(old, new)} receives two pointers in the argument registers \texttt{a0} and \texttt{a1}. It stores the 14 registers into the structure at \texttt{a0} (offsets 0, 8, \dots, 104), loads the same 14 from the structure at \texttt{a1}, and returns:
+
+\begin{lstlisting}
+thread_switch:
+	sd ra, 0(a0)
+	sd sp, 8(a0)
+	sd s0, 16(a0)
+	...
+	sd s11, 104(a0)
+
+	ld ra, 0(a1)
+	ld sp, 8(a1)
+	ld s0, 16(a1)
+	...
+	ld s11, 104(a1)
+
+	ret
+\end{lstlisting}
+
+\textbf{1.3 Starting a new thread: thread\_create.} A thread that has never run has nothing to restore, so \texttt{thread\_create} prepares its context by hand. Two lines are enough:
+
+\begin{lstlisting}[language=C]
+t->ctx.ra = (uint64)func;                    /* first switch "returns" into func */
+t->ctx.sp = (uint64)t->stack + STACK_SIZE;   /* top of the thread's own stack */
+\end{lstlisting}
+
+The stack grows downwards, so the stack pointer starts at the highest address of the thread's stack array. When the scheduler switches to this thread for the first time, the final \texttt{ret} of \texttt{thread\_switch} jumps to \texttt{ra}, which is the first instruction of \texttt{func}, and \texttt{func} runs on its own stack.
+
+\textbf{1.4 Switching: thread\_schedule.} The scheduler finds the next \texttt{RUNNABLE} thread in round-robin order, starting after the current one. If it is a different thread, three things are done before the switch: the old thread is remembered in a local variable, the next thread is marked \texttt{RUNNING}, and \texttt{current\_thread} is moved to it. The order matters, because after \texttt{thread\_switch} the code runs in the other thread and the old pointer would be lost:
+
+\begin{lstlisting}[language=C]
+struct thread *old = current_thread;
+next_thread->state = RUNNING;
+current_thread = next_thread;
+thread_switch(&old->ctx, &next_thread->ctx);
+\end{lstlisting}
+
+\textbf{1.5 Makefile.} \texttt{\_uthread} was added to \texttt{UPROGS}, and a rule at the end of the file links \texttt{uthread.o} together with \texttt{uthread\_switch.o} (the generic rule for programs knows only one object file). The rule is in \texttt{Makefile.patch}. The build needed no change in the kernel.
+
+\section{Run it}
+
+\texttt{thread\_a}, \texttt{thread\_b} and \texttt{thread\_c} are three copies of the same function. Each prints that it started, waits until the other two have started (yielding while it waits), and then counts from 0 to 99, printing every number and calling \texttt{thread\_yield} after each one. \texttt{main} creates the three threads, marks itself \texttt{FREE} and calls the scheduler. After a rebuild with \texttt{make qemu}, \texttt{uthread} printed the expected output; Figure \ref{fig:start} shows the beginning and Figure \ref{fig:end} the end.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.75\textwidth]{screenshots/fig1.1_uthread_start.png}
+    \caption{Start of \texttt{uthread}: the three \texttt{started} lines, then the threads take turns in the order c, a, b.}
+    \label{fig:start}
+\end{figure}
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.75\textwidth]{screenshots/fig1.2_uthread_end.png}
+    \caption{End of \texttt{uthread}: all three reach 99, print \texttt{exit after 100}, and the scheduler reports that no runnable thread is left.}
+    \label{fig:end}
+\end{figure}
+
+The order of the lines is not random and can be followed step by step. Main is \texttt{FREE}, so the first thread to run is \texttt{a}. It prints \texttt{started}, sees that \texttt{b} and \texttt{c} have not started, and yields to \texttt{b}, which does the same and yields to \texttt{c}. Thread \texttt{c} is the last one to start, so it is the only one that does not wait: it prints \texttt{thread\_c 0} and yields. The scheduler looks after \texttt{c}, wraps around the table, skips the \texttt{FREE} slot of main and finds \texttt{a}, which was sleeping inside its waiting loop; \texttt{a} now sees both flags set and prints \texttt{thread\_a 0}. Then \texttt{b} prints \texttt{thread\_b 0}, and the round starts again at \texttt{c}. This is why every round reads c, a, b. The end of the output is also the normal one: after the last \texttt{exit after 100} all slots are \texttt{FREE}, so \texttt{thread\_schedule} finds nobody and prints \texttt{no runnable threads}.
+
+\subsection{Observe: what does thread\_switch save and load, and why ra?}
+
+\texttt{thread\_switch} saves the 14 callee-saved registers of the running thread (\texttt{ra}, \texttt{sp}, \texttt{s0} to \texttt{s11}) into the context pointed to by \texttt{a0}, and loads the same 14 registers from the context pointed to by \texttt{a1}. Only these registers are needed because \texttt{thread\_switch} is called like an ordinary C function: the compiler already treats \texttt{a0}--\texttt{a7} and \texttt{t0}--\texttt{t6} as destroyed by any call and saves what it needs of them on the stack before the call, while the callee-saved registers must come back unchanged, which is exactly what the switch has to guarantee for each thread separately.
+
+\texttt{ra} is the register that moves execution to the other thread because the last instruction, \texttt{ret}, is a jump to the address in \texttt{ra}. By then \texttt{ra} already holds the \emph{new} thread's value, so \texttt{ret} does not return to the old thread. For a thread that has run before, it returns to the place just after its own earlier call of \texttt{thread\_switch} in \texttt{thread\_schedule}, so the thread continues as if the call had simply returned. For a thread that has never run, it jumps to the function stored by \texttt{thread\_create}. At the same moment the loaded \texttt{sp} puts the thread on its own stack, with its own local variables and return addresses. The switch itself is therefore only: store 14 registers, load 14 registers, jump through \texttt{ra}.
+
+\section*{Conclusion}
+\addcontentsline{toc}{section}{Conclusion}
+
+The thread switch turned out to be much smaller than its reputation: fourteen stores, fourteen loads and a \texttt{ret}. Everything else is bookkeeping, which is the choice of the next thread in \texttt{thread\_schedule} and the preparation of a first context in \texttt{thread\_create}. The experiment showed that a thread is nothing but a stack plus a saved set of callee-saved registers, and that \texttt{ra} and \texttt{sp} are the two that decide where and on what stack the code continues. The kernel does the same with \texttt{swtch} to move between processes, and what stays in this laboratory work as a user-space toy is the same mechanism that runs the scheduler of a real operating system. The threads here are cooperative: one runs until it calls \texttt{thread\_yield}, and nothing takes the processor away from it, so a switch can happen only at the places where the program asks for it. The pthread threads of Lab 17 are different: the kernel can interrupt them at any instruction and can run them on several cores at once, and this is exactly why \texttt{counter++} lost updates there and cannot lose them here.
+
+\end{document}

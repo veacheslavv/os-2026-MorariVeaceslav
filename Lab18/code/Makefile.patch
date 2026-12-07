@@ -1,0 +1,17 @@
+## Lab 18 patch: the two Makefile edits (no kernel changes in this lab)
+## applied on top of Lab 13, whose last UPROGS entries are _semtest and _mix
+
+--- a/Makefile
++++ b/Makefile
+@@ UPROGS block
+ 	$U/_semtest\
+ 	$U/_mix\
++	$U/_uthread\
+
+@@ end of file
++
++$U/_uthread: $U/uthread.o $U/uthread_switch.o $(ULIB) $U/user.ld
++	$(LD) $(LDFLAGS) -T $U/user.ld -o $U/_uthread $U/uthread.o $U/uthread_switch.o $(ULIB)
++	$(OBJDUMP) -S $U/_uthread > $U/uthread.asm
+
+## New files: user/uthread.c and user/uthread_switch.S (see this folder).
